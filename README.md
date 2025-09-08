@@ -1,75 +1,98 @@
+# Discord Music Bot
 
-# Discord Music Bot 🎵
+A Discord bot for playing music from YouTube and Spotify with queue management, interactive controls, and straightforward deployment options.
 
-A modern Discord bot for playing music from YouTube and Spotify, with advanced queue management, interactive controls, and easy setup.
+## Features
 
-## 🚀 Features
-- Play music from YouTube and Spotify (tracks & playlists)
-- Add, remove, shuffle, and loop songs in a queue
-- Pause, resume, skip, stop, and clear queue
-- Volume control
-- Rich embeds with song info and album art
-- Interactive Discord UI buttons
-- Slash commands and prefix commands
-- Spotify → YouTube fallback for playback
+- Play tracks and playlists from YouTube and Spotify
+- Queue management: add, remove, reorder, shuffle, and loop
+- Playback controls: play, pause, resume, skip, stop, volume
+- Rich embeds with track information
+- Slash commands and traditional prefix commands
+- Docker support for long-running deployments
 
-## 🛠️ Setup
+## Prerequisites
 
-### Prerequisites
-- Python 3.8+
-- FFmpeg installed and in your PATH
-- Discord bot token
-- (Optional) Spotify API credentials
+- Python 3.8 or newer
+- FFmpeg installed and available on the system PATH (required for audio)
+- A Discord bot token
+- Optional: Spotify API credentials for Spotify lookup features
 
-### Installation
-```sh
+## Quick Start (local)
+
+1. Clone the repository and enter the folder:
+
+```bash
 git clone https://github.com/Karunesh-18/MUSICBOT.git
 cd MUSICBOT
+```
+
+2. Install Python dependencies:
+
+```bash
 pip install -r requirements.txt
-cp .env.example .env
-# Edit .env with your credentials
+```
+
+3. Copy the example environment file and add your credentials:
+
+```bash
+copy .env.example .env
+# Edit .env and set DISCORD_TOKEN (and Spotify creds if used)
+```
+
+4. Run the bot:
+
+```bash
 python discord_music_bot.py
 ```
 
-## 💡 Usage
+## Docker (recommended for servers)
 
-### Basic Commands
-- `!join` — Join your voice channel
+Build and run with Docker Compose:
+
+```bash
+copy .env.example .env
+# Edit .env with your credentials
+docker compose up -d --build
+docker compose logs -f
+```
+
+The compose setup installs required system libraries (ffmpeg, libopus) and uses a restart policy so the bot restarts automatically if it exits.
+
+## Commands (examples)
+
+- `!join` — Join the caller's voice channel
 - `!leave` — Leave the voice channel
-- `!play <song/url>` — Play a song from YouTube or Spotify
-- `!pause` — Pause current song
-- `!resume` — Resume paused song
-- `!skip` — Skip to next song
-- `!stop` — Stop playback and clear queue
-- `!queue` — Show current queue
-- `!clear` — Clear the queue
-- `!remove <position>` — Remove song at position from queue
-- `!nowplaying` — Show currently playing song
+- `!play <query|url>` — Play a track or playlist
+- `!pause` / `!resume` — Pause or resume playback
+- `!skip` — Skip the current track
+- `!stop` — Stop playback and clear the queue
+- `!queue` — Display the current queue
+- `!remove <position>` — Remove a track from the queue
+- `!nowplaying` — Show currently playing track
 - `!volume <0-100>` — Set playback volume
-- `!shuffle` — Toggle shuffle mode
-- `!loop [off/single/queue]` — Set loop mode
 
-### Interactive Buttons
-- ⏯️ Play/Pause
-- ⏮️ Previous
-- ⏭️ Skip
-- ⏹️ Stop
-- 🔀 Shuffle
-- 🔁 Loop
-- 📋 Show queue
+Refer to the code for full command names and any slash-command aliases.
 
-## ⚙️ Environment Variables
+## Environment Variables
 
-| Variable                | Description                  | Required |
-|-------------------------|------------------------------|----------|
-| `DISCORD_TOKEN`         | Discord bot token            | Yes      |
-| `SPOTIFY_CLIENT_ID`     | Spotify app client ID        | No       |
-| `SPOTIFY_CLIENT_SECRET` | Spotify app client secret    | No       |
+| Variable | Description | Required |
+|---|---:|:---:|
+| DISCORD_TOKEN | Discord bot token | Yes |
+| SPOTIFY_CLIENT_ID | Spotify API client ID | No |
+| SPOTIFY_CLIENT_SECRET | Spotify API client secret | No |
 
-## 🧩 Troubleshooting
-- Make sure FFmpeg is installed and in your PATH
-- Check your Discord bot token and permissions
-- For Spotify features, ensure credentials are correct
+## Troubleshooting
 
-## 📄 License
+- Ensure `ffmpeg` is installed and accessible from the PATH.
+- Verify your `DISCORD_TOKEN` is correct and the bot has requisite permissions.
+- If Spotify features fail, confirm Spotify credentials and scopes.
+- For Docker issues, inspect logs with `docker compose logs -f` and check `docker compose ps`.
+
+## Contributing
+
+Contributions are welcome. Please open issues or pull requests with clear descriptions of changes.
+
+## License
+
 MIT
