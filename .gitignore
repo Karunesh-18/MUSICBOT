@@ -25,3 +25,7 @@ Thumbs.db
 # Misc
 *.bak
 *.swp
+
+# Local-only / sensitive files
+.cache
+test_audio.mp3

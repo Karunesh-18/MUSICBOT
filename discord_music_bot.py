@@ -34,13 +34,19 @@ spotify = spotipy.Spotify(client_credentials_manager=SpotifyClientCredentials(
     client_secret=config.SPOTIFY_CLIENT_SECRET
 ))
 
-## yt-dlp config
+## audio cache directory — songs are downloaded here before playback
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cache')
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+## yt-dlp download config — VERIFIED WORKING on this machine.
+##
+## YouTube context: this IP has SABR-only streaming enabled, which blocks direct
+## https formats (m4a/webm) for ios/android/mweb/web clients.
+## The ONLY format that downloads cleanly is m3u8_native (HLS playlist) using
+## the default client — HLS is exempt from SABR restrictions.
 ytdl_format_options = {
-    'format': 'bestaudio/best',
-    'extractaudio': True,
-    'audioformat': 'mp3',
-    'outtmpl': '%(extractor)s-%(id)s-%(title)s.%(ext)s',
-    'restrictfilenames': True,
+    'format': 'bestaudio[protocol=m3u8_native]/bestaudio[protocol=m3u8]/bestaudio[ext=m4a]/bestaudio',
+    'outtmpl': os.path.join(CACHE_DIR, '%(id)s.%(ext)s'),
     'noplaylist': True,
     'nocheckcertificate': True,
     'ignoreerrors': False,
@@ -49,25 +55,44 @@ ytdl_format_options = {
     'no_warnings': True,
     'default_search': 'auto',
     'source_address': '0.0.0.0',
-    'cookiefile': 'cookies.txt',  ## for age-restricted stuff
+    ## convert to mp3 for universal ffmpeg compatibility
+    'postprocessors': [{
+        'key': 'FFmpegExtractAudio',
+        'preferredcodec': 'mp3',
+        'preferredquality': '192',
+    }],
 }
 
+## only attach cookies file if it actually exists
+if os.path.exists('cookies.txt'):
+    ytdl_format_options['cookiefile'] = 'cookies.txt'
+
+## info-only config: same settings but no download or postprocessing
+ytdl_info_options = {
+    **{k: v for k, v in ytdl_format_options.items()
+       if k not in ('postprocessors', 'outtmpl')},
+    'format': 'bestaudio',   ## any format is fine for metadata only
+    'skip_download': True,
+}
+
+## ffmpeg options for local file playback (no reconnect flags needed for local files)
 ffmpeg_options = {
-    'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-    'options': '-vn -filter:a "volume=0.8"'
+    'options': '-vn',
 }
 
-ytdl = yt_dlp.YoutubeDL(ytdl_format_options)
+ytdl = None   ## no longer a singleton — fresh instance per call via yt_dlp.YoutubeDL(opts)
+ytdl_info = None  ## same
 
 class Song:
     def __init__(self, title, artist, url, duration, thumbnail, source='YouTube', requester=None):
         self.title = title
         self.artist = artist
-        self.url = url
+        self.url = url          ## stable webpage URL (e.g. youtube.com/watch?v=...)
         self.duration = duration
         self.thumbnail = thumbnail
         self.source = source
         self.requester = requester
+        self.local_path = None  ## set after download, used for playback + cleanup
 
     def __str__(self):
         return f"{self.title} by {self.artist} ({self.source})"
@@ -137,33 +162,34 @@ class MusicPlayer:
         return self.voice_clients.get(guild_id)
 
     async def extract_info(self, query, search=True):
-        """Extract information from YouTube or Spotify"""
+        """Get song metadata — lightweight info-only call, NO download."""
         try:
             loop = asyncio.get_event_loop()
 
             if 'spotify' in query:
                 return await self.extract_spotify_info(query)
-            else:
-                ## yt-dlp for youtube
+
+            url = f"ytsearch:{query}" if search and not query.startswith('http') else query
+
+            ## fresh instance per call — reusing a singleton accumulates state
+            ## and causes 403s when the same instance is used for info then download
+            with yt_dlp.YoutubeDL(ytdl_info_options) as ydl:
                 data = await loop.run_in_executor(
-                    None, 
-                    lambda: ytdl.extract_info(
-                        f"ytsearch:{query}" if search and not query.startswith('http') else query,
-                        download=False
-                    )
+                    None,
+                    lambda: ydl.extract_info(url, download=False)
                 )
 
-                if 'entries' in data:
-                    data = data['entries'][0]
+            if 'entries' in data:
+                data = data['entries'][0]
 
-                return Song(
-                    title=data.get('title', 'Unknown Title'),
-                    artist=data.get('uploader', 'Unknown Artist'),
-                    url=data.get('url'),
-                    duration=data.get('duration', 0),
-                    thumbnail=data.get('thumbnail', ''),
-                    source='YouTube'
-                )
+            return Song(
+                title=data.get('title', 'Unknown Title'),
+                artist=data.get('uploader', 'Unknown Artist'),
+                url=data.get('webpage_url') or data.get('url'),
+                duration=data.get('duration', 0),
+                thumbnail=data.get('thumbnail', ''),
+                source='YouTube'
+            )
         except Exception as e:
             logger.error(f"Error extracting info: {e}")
             return None
@@ -209,8 +235,55 @@ class MusicPlayer:
             logger.error(f"Error extracting Spotify info: {e}")
             return None
 
+    async def download_song(self, song):
+        """Download audio to cache/ as MP3 and return the local file path.
+
+        Uses a FRESH yt_dlp context manager (never a reused singleton) so there
+        is no accumulated state from the earlier info-only call that could
+        cause YouTube to return 403 on the download request.
+        """
+        loop = asyncio.get_event_loop()
+        try:
+            ## derive video_id for cache path
+            raw = song.url
+            if 'watch?v=' in raw:
+                video_id = raw.split('watch?v=')[1].split('&')[0]
+            elif 'youtu.be/' in raw:
+                video_id = raw.split('youtu.be/')[1].split('?')[0]
+            else:
+                video_id = raw.replace('https://', '').replace('/', '_').replace('?', '_')[:60]
+
+            cached_path = os.path.join(CACHE_DIR, f"{video_id}.mp3")
+            if os.path.exists(cached_path):
+                logger.info(f"Cache hit: {song.title}")
+                return cached_path
+
+            logger.info(f"Downloading: {song.title}")
+
+            ## fresh instance — critical to avoid state from the extract_info call
+            with yt_dlp.YoutubeDL(ytdl_format_options) as ydl:
+                await loop.run_in_executor(
+                    None,
+                    lambda: ydl.download([song.url])
+                )
+
+            if os.path.exists(cached_path):
+                return cached_path
+
+            ## fallback: find most recently created mp3 in cache dir
+            mp3s = [f for f in os.listdir(CACHE_DIR) if f.endswith('.mp3')]
+            if mp3s:
+                newest = max(mp3s, key=lambda f: os.path.getmtime(os.path.join(CACHE_DIR, f)))
+                return os.path.join(CACHE_DIR, newest)
+
+            logger.error(f"Download finished but no MP3 found for: {song.title}")
+            return None
+        except Exception as e:
+            logger.error(f"Error downloading '{song.title}': {e}")
+            return None
+
     async def play_next(self, guild_id):
-        """Play the next song in queue"""
+        """Download and play the next song in queue."""
         voice_client = self.get_voice_client(guild_id)
         queue = self.get_queue(guild_id)
 
@@ -222,22 +295,40 @@ class MusicPlayer:
             return
 
         try:
-            ## ffmpeg source
-            source = discord.FFmpegPCMAudio(song.url, **ffmpeg_options)
+            ## download audio to local cache first
+            local_path = await self.download_song(song)
+            if not local_path:
+                logger.error(f"Could not download '{song.title}', skipping.")
+                await self.play_next(guild_id)
+                return
+
+            song.local_path = local_path
+
+            ## play from local file — no network, no 403, just works
+            source = discord.FFmpegPCMAudio(local_path, **ffmpeg_options)
 
             ## set volume
             volume = self.volumes.get(guild_id, 0.5)
             source = discord.PCMVolumeTransformer(source, volume=volume)
 
-            ## play and callback for next
-            voice_client.play(
-                source,
-                after=lambda e: asyncio.run_coroutine_threadsafe(
+            ## play and callback for next; clean up local file after (unless loop mode)
+            def after_playing(error):
+                if error:
+                    logger.error(f"Player error: {error}")
+                ## delete cached file unless we're looping this song
+                q = self.get_queue(guild_id)
+                if q.loop_mode != 'single' and local_path and os.path.exists(local_path):
+                    try:
+                        os.remove(local_path)
+                        logger.info(f"Cleaned up cache: {os.path.basename(local_path)}")
+                    except Exception:
+                        pass
+                asyncio.run_coroutine_threadsafe(
                     self.play_next(guild_id), self.bot.loop
-                ) if not e else logger.error(f"Player error: {e}")
-            )
+                )
 
-            logger.info(f"Now playing: {song}")
+            voice_client.play(source, after=after_playing)
+            logger.info(f"Now playing (local): {song}")
 
         except Exception as e:
             logger.error(f"Error playing song: {e}")
@@ -436,26 +527,40 @@ async def play(ctx, *, query: str):
             if song:
                 song.requester = ctx.author
                 queue = bot.player.get_queue(ctx.guild.id)
+                voice_client = bot.player.get_voice_client(ctx.guild.id)
+
+                ## check if bot is already playing BEFORE we add to queue
+                already_playing = voice_client and (voice_client.is_playing() or voice_client.is_paused())
+
                 queue.add(song)
 
-                embed = discord.Embed(
-                    title="Added to Queue",
-                    description=f"**{song.title}** by {song.artist}",
-                    color=0x7289da
-                )
-                embed.add_field(name="Source", value=song.source, inline=True)
-                embed.add_field(name="Requested by", value=ctx.author.mention, inline=True)
+                if already_playing:
+                    ## song will play later — show queue position
+                    pos = len(queue.queue)
+                    embed = discord.Embed(
+                        title="Added to Queue",
+                        description=f"**{song.title}** by {song.artist}",
+                        color=0x7289da
+                    )
+                    embed.add_field(name="Position", value=f"#{pos}", inline=True)
+                    embed.add_field(name="Source", value=song.source, inline=True)
+                    embed.add_field(name="Requested by", value=ctx.author.mention, inline=True)
+                else:
+                    ## nothing was playing — start immediately and show Now Playing
+                    await bot.player.play_next(ctx.guild.id)
+                    embed = discord.Embed(
+                        title="🎵 Now Playing",
+                        description=f"**{song.title}** by {song.artist}",
+                        color=0x57F287
+                    )
+                    embed.add_field(name="Source", value=song.source, inline=True)
+                    embed.add_field(name="Requested by", value=ctx.author.mention, inline=True)
 
                 if song.thumbnail:
                     embed.set_thumbnail(url=song.thumbnail)
 
                 view = MusicView(bot.player, ctx.guild.id)
                 await ctx.send(embed=embed, view=view)
-
-                ## start playing if not already
-                voice_client = bot.player.get_voice_client(ctx.guild.id)
-                if voice_client and not voice_client.is_playing():
-                    await bot.player.play_next(ctx.guild.id)
             else:
                 await ctx.send("❌ Could not find the song")
 
